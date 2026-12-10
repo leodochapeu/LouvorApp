@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../domain/entities/song.dart';
 
+/// Phone-width layouts. Compact cards (the culto setlist) drop the
+/// original key below this width so the song title stays readable.
+const double _compactKeyBreakpoint = 600;
+
 /// Original + optional altered key badges. When the song is being played
 /// in another key (a culto's tom), the original is muted and "Tom alterado"
 /// is highlighted.
@@ -24,6 +28,16 @@ class SongKeyBadges extends StatelessWidget {
       return SongKeyBadge(
         label: compact ? 'Tom' : 'Tom original',
         musicalKey: song.originalKey,
+      );
+    }
+
+    final phoneLayout =
+        MediaQuery.sizeOf(context).width < _compactKeyBreakpoint;
+    if (compact && phoneLayout) {
+      return SongKeyBadge(
+        label: 'Tom alterado',
+        musicalKey: song.currentKey,
+        altered: true,
       );
     }
 
