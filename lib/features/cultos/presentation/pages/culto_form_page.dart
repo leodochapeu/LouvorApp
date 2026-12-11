@@ -12,13 +12,14 @@ import '../../../../core/widgets/feedback/app_loading_indicator.dart';
 import '../../../../core/widgets/inputs/app_text_field.dart';
 import '../../../../core/widgets/layout/app_drawer.dart';
 import '../../../songs/domain/entities/song.dart';
-import '../../../songs/domain/song_catalog_lookup.dart';
 import '../../../songs/presentation/pages/song_form_page.dart';
 import '../../../songs/presentation/providers/song_providers.dart';
 import '../../domain/culto_template.dart';
+import '../../domain/culto_template_match.dart';
 import '../../domain/duplicate_culto_exception.dart';
 import '../../domain/entities/culto.dart';
 import '../providers/culto_providers.dart';
+import '../widgets/culto_song_catalog_panel.dart';
 import '../widgets/culto_song_picker.dart';
 import '../widgets/culto_template_paste.dart';
 import '../widgets/missing_template_songs_alert.dart';
@@ -86,6 +87,9 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
   late Map<String, String> _songKeys = Map.of(widget.culto?.songKeys ?? const {});
   List<CultoTemplateSong> _templateSongs = const [];
 
+  /// Template index → catalog song chosen when automatic matching missed it.
+  final Map<int, String> _manualSongIds = {};
+
   bool get _isCreating => widget.culto == null;
 
   @override
@@ -94,29 +98,28 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
     super.dispose();
   }
 
-  List<CultoTemplateSong> _missingSongs(List<Song> catalog) {
+  List<MissingTemplateEntry> _missingSongs(List<Song> catalog) {
     return [
-      for (final item in _templateSongs)
-        if (SongCatalogLookup.find(
+      for (var i = 0; i < _templateSongs.length; i++)
+        if (resolveCultoTemplateSong(
               catalog: catalog,
-              title: item.title,
-              authors: item.authors,
-              referenceUrl: item.referenceUrl,
+              item: _templateSongs[i],
+              manualSongId: _manualSongIds[i],
             ) ==
             null)
-          item,
+          (index: i, song: _templateSongs[i]),
     ];
   }
 
   void _syncSongIds(List<Song> catalog, {bool applyTemplateKeys = false}) {
     final matched = <String>[];
     final keys = <String, String>{};
-    for (final item in _templateSongs) {
-      final song = SongCatalogLookup.find(
+    for (var i = 0; i < _templateSongs.length; i++) {
+      final item = _templateSongs[i];
+      final song = resolveCultoTemplateSong(
         catalog: catalog,
-        title: item.title,
-        authors: item.authors,
-        referenceUrl: item.referenceUrl,
+        item: item,
+        manualSongId: _manualSongIds[i],
       );
       if (song != null && !matched.contains(song.id)) {
         matched.add(song.id);
@@ -154,6 +157,7 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
         _date = template.date;
       }
       _templateSongs = template.songs;
+      _manualSongIds.clear();
       _syncSongIds(catalog, applyTemplateKeys: true);
     });
 
@@ -163,7 +167,7 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
         ? 'Culto preenchido com ${template.songs.length} '
             '${template.songs.length == 1 ? 'música' : 'músicas'}.'
         : '$matchedCount de ${template.songs.length} músicas já estão cadastradas. '
-            'Cadastre as que faltam antes de criar o culto.';
+            'Cadastre ou selecione as que faltam antes de criar o culto.';
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
@@ -186,6 +190,27 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
       if (saved != null) saved,
     ];
     setState(() => _syncSongIds(catalog));
+  }
+
+  Future<void> _selectExistingSong(int templateIndex) async {
+    final item = _templateSongs[templateIndex];
+    final song = await showCultoCatalogPicker(
+      context,
+      initialQuery: item.title,
+      title: 'Selecionar música',
+      subtitle: 'Escolha a música já cadastrada que corresponde a "${item.title}".',
+    );
+    if (!mounted || song == null) return;
+
+    final current = ref.read(songsStreamProvider).value ?? const <Song>[];
+    final catalog = [
+      ...current,
+      if (!current.any((entry) => entry.id == song.id)) song,
+    ];
+    setState(() {
+      _manualSongIds[templateIndex] = song.id;
+      _syncSongIds(catalog);
+    });
   }
 
   Future<void> _pickDate() async {
@@ -221,8 +246,8 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
         SnackBar(
           content: Text(
             missing.length == 1
-                ? 'Cadastre a música que falta antes de criar o culto.'
-                : 'Cadastre as ${missing.length} músicas que faltam antes de criar o culto.',
+                ? 'Cadastre ou selecione a música que falta antes de criar o culto.'
+                : 'Cadastre ou selecione as ${missing.length} músicas que faltam antes de criar o culto.',
           ),
         ),
       );
@@ -277,7 +302,9 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
     final isSaving = ref.watch(cultoMutationControllerProvider).isLoading;
     final songsAsync = ref.watch(songsStreamProvider);
     final catalog = songsAsync.value ?? const <Song>[];
-    final missing = songsAsync.hasValue ? _missingSongs(catalog) : const <CultoTemplateSong>[];
+    final missing = songsAsync.hasValue
+        ? _missingSongs(catalog)
+        : const <MissingTemplateEntry>[];
     final hasUnresolvedTemplate =
         _templateSongs.isNotEmpty && (!songsAsync.hasValue || missing.isNotEmpty);
     final theme = Theme.of(context);
@@ -343,6 +370,7 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
               MissingTemplateSongsAlert(
                 songs: missing,
                 onRegister: _registerMissingSong,
+                onSelect: _selectExistingSong,
               ),
             ],
             const SizedBox(height: AppSizes.xl),
@@ -350,6 +378,8 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
               songIds: _songIds,
               songKeys: _songKeys,
               onChanged: (ids, keys) => setState(() {
+                final removed = _songIds.where((id) => !ids.contains(id)).toSet();
+                _manualSongIds.removeWhere((_, songId) => removed.contains(songId));
                 _songIds = ids;
                 _songKeys = keys;
               }),
@@ -364,7 +394,7 @@ class _CultoFormBodyState extends ConsumerState<_CultoFormBody> {
             if (hasUnresolvedTemplate) ...[
               const SizedBox(height: AppSizes.sm),
               Text(
-                'Cadastre as músicas que faltam para habilitar o cadastro do culto.',
+                'Cadastre ou selecione as músicas que faltam para habilitar o cadastro do culto.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.error,
                 ),

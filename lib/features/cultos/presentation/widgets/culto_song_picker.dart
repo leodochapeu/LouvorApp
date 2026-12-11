@@ -6,18 +6,17 @@ import '../../../../core/constants/musical_keys.dart';
 import '../../../../core/widgets/feedback/app_empty_state.dart';
 import '../../../../core/widgets/feedback/app_error_view.dart';
 import '../../../../core/widgets/feedback/app_loading_indicator.dart';
-import '../../../../core/widgets/inputs/app_search_field.dart';
 import '../../../../core/widgets/layout/app_card.dart';
 import '../../../songs/domain/entities/song.dart';
 import '../../../songs/presentation/providers/song_providers.dart';
-import '../../../songs/presentation/widgets/song_key_badge.dart';
+import 'culto_song_catalog_panel.dart';
 
 /// Lets the user pick already-registered songs into an ordered setlist.
 ///
 /// Selected songs can be reordered (the sequence of the culto), have a
-/// per-culto play key, and be removed. A search field below lists catalog
-/// songs that are not yet in the setlist.
-class CultoSongPicker extends ConsumerStatefulWidget {
+/// per-culto play key, and be removed. The catalog itself opens in a side
+/// panel so the save button stays within reach of the form.
+class CultoSongPicker extends ConsumerWidget {
   const CultoSongPicker({
     super.key,
     required this.songIds,
@@ -32,59 +31,53 @@ class CultoSongPicker extends ConsumerStatefulWidget {
 
   final void Function(List<String> songIds, Map<String, String> songKeys) onChanged;
 
-  @override
-  ConsumerState<CultoSongPicker> createState() => _CultoSongPickerState();
-}
-
-class _CultoSongPickerState extends ConsumerState<CultoSongPicker> {
-  late final _searchController = TextEditingController();
-  String _query = '';
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
-  }
-
   Map<String, String> _keysKeeping(Iterable<String> ids) {
     return {
       for (final id in ids)
-        if ((widget.songKeys[id] ?? '').trim().isNotEmpty)
-          id: widget.songKeys[id]!.trim(),
+        if ((songKeys[id] ?? '').trim().isNotEmpty) id: songKeys[id]!.trim(),
     };
   }
 
   void _add(String id) {
-    if (widget.songIds.contains(id)) return;
-    widget.onChanged([...widget.songIds, id], _keysKeeping([...widget.songIds, id]));
+    if (songIds.contains(id)) return;
+    onChanged([...songIds, id], _keysKeeping([...songIds, id]));
   }
 
   void _remove(String id) {
-    final ids = widget.songIds.where((songId) => songId != id).toList();
-    widget.onChanged(ids, _keysKeeping(ids));
+    final ids = songIds.where((songId) => songId != id).toList();
+    onChanged(ids, _keysKeeping(ids));
   }
 
   void _reorder(int oldIndex, int newIndex) {
-    final ids = List<String>.of(widget.songIds);
+    final ids = List<String>.of(songIds);
     if (newIndex > oldIndex) newIndex -= 1;
     final item = ids.removeAt(oldIndex);
     ids.insert(newIndex, item);
-    widget.onChanged(ids, _keysKeeping(ids));
+    onChanged(ids, _keysKeeping(ids));
   }
 
   void _setKey(Song song, String? key) {
-    final next = Map<String, String>.of(widget.songKeys);
+    final next = Map<String, String>.of(songKeys);
     final trimmed = key?.trim();
     if (trimmed == null || trimmed.isEmpty || trimmed == song.originalKey) {
       next.remove(song.id);
     } else {
       next[song.id] = trimmed;
     }
-    widget.onChanged(widget.songIds, next);
+    onChanged(songIds, next);
+  }
+
+  Future<void> _openCatalog(BuildContext context) async {
+    final song = await showCultoCatalogPicker(
+      context,
+      excludedIds: songIds.toSet(),
+    );
+    if (!context.mounted || song == null) return;
+    _add(song.id);
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final songsAsync = ref.watch(songsStreamProvider);
     final theme = Theme.of(context);
 
@@ -103,17 +96,9 @@ class _CultoSongPickerState extends ConsumerState<CultoSongPicker> {
       data: (allSongs) {
         final byId = {for (final song in allSongs) song.id: song};
         final selected = [
-          for (final id in widget.songIds)
+          for (final id in songIds)
             if (byId[id] != null) byId[id]!,
         ];
-
-        final query = _query.trim().toLowerCase();
-        final available = allSongs.where((song) {
-          if (widget.songIds.contains(song.id)) return false;
-          if (query.isEmpty) return true;
-          return song.title.toLowerCase().contains(query) ||
-              song.authors.any((author) => author.toLowerCase().contains(query));
-        }).toList();
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -133,7 +118,7 @@ class _CultoSongPickerState extends ConsumerState<CultoSongPicker> {
                 title: 'Nenhuma música neste culto',
                 message: allSongs.isEmpty
                     ? 'Cadastre músicas primeiro para montar o culto.'
-                    : 'Busque abaixo e toque para adicionar.',
+                    : 'Toque em Buscar música para adicionar.',
               )
             else
               ReorderableListView.builder(
@@ -148,48 +133,20 @@ class _CultoSongPickerState extends ConsumerState<CultoSongPicker> {
                     key: ValueKey(song.id),
                     index: index,
                     song: song,
-                    playKey: widget.songKeys[song.id] ?? song.originalKey,
+                    playKey: songKeys[song.id] ?? song.originalKey,
                     onKeyChanged: (key) => _setKey(song, key),
                     onRemove: () => _remove(song.id),
                   );
                 },
               ),
-            const SizedBox(height: AppSizes.lg),
-            AppSearchField(
-              controller: _searchController,
-              hint: 'Buscar música para adicionar',
-              onChanged: (value) => setState(() => _query = value),
-            ),
-            const SizedBox(height: AppSizes.sm),
-            if (allSongs.isEmpty)
-              const SizedBox.shrink()
-            else if (available.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSizes.md),
-                child: Text(
-                  query.isEmpty
-                      ? 'Todas as músicas já estão neste culto.'
-                      : 'Nenhuma música encontrada.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              )
-            else
-              ListView.separated(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: available.length,
-                separatorBuilder: (_, _) => const SizedBox(height: AppSizes.xs),
-                itemBuilder: (context, index) {
-                  final song = available[index];
-                  return _AvailableSongTile(
-                    song: song,
-                    onAdd: () => _add(song.id),
-                  );
-                },
+            if (allSongs.isNotEmpty) ...[
+              const SizedBox(height: AppSizes.md),
+              OutlinedButton.icon(
+                onPressed: () => _openCatalog(context),
+                icon: const Icon(Icons.search),
+                label: const Text('Buscar música para adicionar'),
               ),
+            ],
           ],
         );
       },
@@ -331,45 +288,3 @@ class _CultoKeySelector extends StatelessWidget {
   }
 }
 
-class _AvailableSongTile extends StatelessWidget {
-  const _AvailableSongTile({required this.song, required this.onAdd});
-
-  final Song song;
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) {
-    return AppCard(
-      onTap: onAdd,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Row(
-        children: [
-          const Icon(Icons.add_circle_outline),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  song.title,
-                  style: Theme.of(context).textTheme.titleSmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  song.authorsLabel,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          SongKeyBadge(label: 'Tom original', musicalKey: song.originalKey),
-        ],
-      ),
-    );
-  }
-}
